@@ -93,3 +93,33 @@ make_rental_lags <- function(data) {
     )
 }
 
+
+# check the date range of the data to see how to split the data into training and testing sets
+range(data$datetime) # its a one year span "2017-12-01 00:00:00 KST" "2018-11-30 23:00:00 KST"
+
+# training set - dec-aug
+# validation test set - sep-oct
+
+# test set - nov
+validation_start <- as.POSIXct(
+  "2018-09-01 00:00:00", tz = "Asia/Seoul"
+)
+
+test_start <- as.POSIXct(
+  "2018-11-01 00:00:00", tz = "Asia/Seoul"
+)
+
+# training set
+train_data <- data[data$datetime < validation_start, ]
+
+# validation set
+validation_data <- data[data$datetime >= validation_start & data$datetime < test_start, ]
+
+# test set
+test_data <- data[data$datetime >= test_start, ]
+
+range(train_data$datetime)
+range(validation_data$datetime)
+range(test_data$datetime)
+
+
