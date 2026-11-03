@@ -68,3 +68,28 @@ ggplot(hourly_avg, aes(x = hour, y = rented_bike_count)) +
     title = "Average hourly bike rentals"
   ) +
   theme_classic()
+
+# forecast the number of bikes rented in the next hour using ml
+
+# feature engineering: create lag features for the past  hours backshift
+# lag would be the last 3 hours of bike rentals today and the target hour for yesterday's rentals
+# For an 11 a.m. target, the features are 10 a.m., 9 a.m., 8 a.m., and 11 a.m. yesterday.
+
+make_rental_lags <- function(data) {
+    # stores the hourly differences between each pair of consecutive timestamps
+    gaps <- as.numeric(diff(data$datetime), units = "hours")
+    
+    if (anyNA(data$datetime) || any(gaps != 1)) {
+        stop("Data must be continuous hourly data without missing hours.")
+    }
+
+    data |> dplyr::transmute(
+        datetime,
+        lag_1 = dplyr::lag(rented_bike_count, 1),
+        lag_2 = dplyr::lag(rented_bike_count, 2),
+        lag_3 = dplyr::lag(rented_bike_count, 3),
+        same_hour_yesterday = dplyr::lag(rented_bike_count, 24),
+        target = rented_bike_count
+    )
+}
+
