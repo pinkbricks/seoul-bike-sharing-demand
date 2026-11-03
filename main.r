@@ -83,16 +83,17 @@ make_rental_lags <- function(data) {
         stop("Data must be continuous hourly data without missing hours.")
     }
 
-    data |> dplyr::transmute(
+    data |> dplyr::mutate(
         datetime,
         lag_1 = dplyr::lag(rented_bike_count, 1),
         lag_2 = dplyr::lag(rented_bike_count, 2),
         lag_3 = dplyr::lag(rented_bike_count, 3),
         same_hour_yesterday = dplyr::lag(rented_bike_count, 24),
-        target = rented_bike_count
+        temperature_lag_1 = dplyr::lag(temperature_c, 1),
     )
 }
 
+lagged_data <- make_rental_lags(data)
 
 # check the date range of the data to see how to split the data into training and testing sets
 range(data$datetime) # its a one year span "2017-12-01 00:00:00 KST" "2018-11-30 23:00:00 KST"
@@ -123,3 +124,12 @@ range(validation_data$datetime)
 range(test_data$datetime)
 
 
+# temperature scatter plot
+ggplot(train_data, aes(x = temperature_c, y = rented_bike_count)) +
+  geom_point(color = "deeppink", alpha = 0.5) +
+  labs(
+    x = "Temperature (°C)",
+    y = "Bikes rented",
+    title = "Bike rentals vs Temperature"
+  ) +
+  theme_classic()
