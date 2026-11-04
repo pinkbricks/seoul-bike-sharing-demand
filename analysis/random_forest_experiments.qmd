@@ -1,0 +1,138 @@
+---
+title: "Random forest"
+format:
+  html:
+    embed-resources: true
+execute:
+  message: false
+---
+
+```{r}
+#| label: setup
+#| include: false
+
+source("R/config.r")
+source("R/data_cleaning.r")
+source("R/features.r")
+source("R/validation.r")
+source("R/models.r")
+source("R/plots.r")
+source("R/evaluation.r")
+
+library(dplyr)
+
+bikes <- load_bike_data()
+features <- make_features(bikes)
+```
+
+The baseline linear regression beat every feature I added to it, so I'm now going to try random forests. A random forest averages many decision trees. It learns curved relationships and interactions, such as the different commute peaks on weekdays and weekends, without me writing them into a formula.
+
+## Data and folds
+
+The forest uses the same predictors as the baseline, without the hour and weekend interaction term, because the trees find that pattern on their own. The forest and the baseline therefore train and score on exactly the same rows and the same folds.
+
+```{r}
+#| label: forest-data
+
+predictors <- predictors_for(baseline_formula, rf_formula)
+
+model_data <- prepare_model_data(features, predictors)
+splits <- split_development_test(model_data)
+folds <- make_time_folds(splits$development)
+
+knitr::kable(summarize_folds(folds))
+```
+
+## Untuned forest
+
+I'll start with the default settings from the config file: `r RF_DEFAULTS$mtry` predictors considered at each split, and at least `r RF_DEFAULTS$min_n` rows in each group a tree splits.
+
+```{r}
+#| label: rf-untuned
+
+baseline_results <- score_on_folds(
+  make_formula_workflow(lr_spec(), baseline_formula), folds, save_pred = TRUE
+)
+
+rf_results <- score_on_folds(
+  make_formula_workflow(rf_spec(), rf_formula), folds, save_pred = TRUE
+)
+
+scores <- list(
+  "Previous hour" = naive_fold_scores(folds, "lag_1"),
+  "Same hour yesterday" = naive_fold_scores(folds, "lag_24"),
+  "Baseline LR" = fold_scores(baseline_results),
+  "Random forest" = fold_scores(rf_results)
+)
+
+knitr::kable(compare_models(scores), digits = 1)
+```
+
+The average can hide a lot, so I also look at each fold. A negative `change` means the forest had less error than the baseline.
+
+```{r}
+#| label: rf-by-fold
+
+knitr::kable(compare_by_fold(scores, "Baseline LR", "Random forest"), digits = 3)
+```
+
+The forest beats the baseline LR in every fold.
+## Tuning
+
+`mtry` sets how many predictors each split may look at, and `min_n` sets the smallest group a tree will keep splitting. I try all `r nrow(RF_GRID)` combinations from the config file on every fold. It chooses based on MAE
+
+```{r}
+#| label: rf-tuning
+
+rf_tune_workflow <- make_formula_workflow(rf_tunable_spec(), rf_formula)
+
+rf_tuning <- tune_on_folds(rf_tune_workflow, folds, RF_GRID)
+
+knitr::kable(
+  tune::show_best(rf_tuning, metric = TUNING_METRIC, n = 5),
+  digits = 1
+)
+```
+
+The table shows the five best combinations by `r toupper(TUNING_METRIC)`. I choose the top one.
+
+```{r}
+#| label: rf-best
+
+rf_best <- finalize_best(rf_tuning, rf_tune_workflow)
+rf_best$parameters
+```
+
+```{r}
+#| label: rf-tuned-scores
+
+scores[["Tuned random forest"]] <- fold_scores(rf_tuning, rf_best$parameters)
+
+knitr::kable(compare_models(scores), digits = 1)
+```
+
+```{r}
+#| label: tuned-by-fold
+
+knitr::kable(
+  compare_by_fold(scores, "Random forest", "Tuned random forest"),
+  digits = 3
+)
+knitr::kable(
+  compare_by_fold(scores, "Baseline LR", "Tuned random forest"),
+  digits = 3
+)
+```
+
+
+The tuned forest beats the baseline on every fold.
+## Summary
+
+```{r}
+#| label: forest-summary
+
+forest_summary <- compare_models(scores) |>
+  save_table("forest_experiments")
+
+knitr::kable(forest_summary, digits = 1)
+```
