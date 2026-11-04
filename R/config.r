@@ -43,6 +43,8 @@ VISIBILITY_CAP <- 1000
 HOUR_LEVELS    <- 0:23
 HOLIDAY_LEVELS <- c("No Holiday", "Holiday")
 
+EXCLUDE_CLOSED_HOURS <- FALSE # flip this to exclude the non-funcioning days
+
 # number of trees for the random forest and for xgboost
 N_TREES <- 500
 
