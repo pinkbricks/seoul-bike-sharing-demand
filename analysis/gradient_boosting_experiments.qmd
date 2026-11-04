@@ -1,0 +1,175 @@
+---
+title: "Gradient boosting"
+format:
+  html:
+    embed-resources: true
+execute:
+  message: false
+---
+
+```{r}
+#| label: setup
+#| include: false
+
+source("R/config.r")
+source("R/data_cleaning.r")
+source("R/features.r")
+source("R/validation.r")
+source("R/models.r")
+source("R/plots.r")
+source("R/evaluation.r")
+
+library(dplyr)
+
+bikes <- load_bike_data()
+features <- make_features(bikes)
+```
+
+Gradient boosting builds trees one after another, with each new tree correcting errors from the trees before it. This experiment uses XGBoost and compares it with a linear baseline and a random forest. The previous-hour and same-hour-yesterday forecasts are included as simple benchmarks.
+
+## Data and validation folds
+
+The XGBoost model uses the random forest predictors plus the rental count from 25 hours earlier (`lag_25`). The same-hour-last-week feature (`lag_168`) is not part of this comparison. All models below use identical rows and chronological validation folds. November remains untouched until the final test section.
+
+```{r}
+#| label: xgb-data
+
+predictors <- predictors_for(
+  baseline_formula, rf_lag25_formula, xgb_formula
+)
+
+model_data <- prepare_model_data(features, predictors)
+splits <- split_development_test(model_data)
+folds <- make_time_folds(splits$development)
+
+knitr::kable(summarize_folds(folds))
+```
+
+XGBoost expects numeric predictors, so the shared workflow helper one-hot encodes the nominal predictors (hour, weekend, and holiday) before fitting. The tuning grid varies tree depth, minimum node size, and learning rate; the row subsampling rate and number of trees are held fixed in the project configuration.
+
+## Baselines and random forest comparison
+
+I first score the previous-hour forecast, same-hour-yesterday forecast, and baseline linear regression. I also tune a random forest with the same lag-25 predictors as XGBoost, so the final tree-model comparison does not conflate algorithm and feature differences.
+
+```{r}
+#| label: xgb-rf-tuning
+
+baseline_results <- score_on_folds(
+  make_formula_workflow(lr_spec(), baseline_formula),
+  folds,
+  save_pred = TRUE
+)
+
+rf_workflow <- make_formula_workflow(
+  rf_tunable_spec(), rf_lag25_formula
+)
+rf_tuning <- tune_on_folds(rf_workflow, folds, RF_GRID)
+rf_best <- finalize_best(rf_tuning, rf_workflow)
+
+knitr::kable(
+  tune::show_best(rf_tuning, metric = TUNING_METRIC, n = 5),
+  digits = 2
+)
+```
+
+## Tune XGBoost
+
+```{r}
+#| label: xgb-tuning
+
+xgb_workflow <- make_xgb_workflow(
+  xgb_formula,
+  splits$development
+)
+xgb_tuning <- tune_on_folds(xgb_workflow, folds, XGB_GRID)
+xgb_best <- finalize_best(xgb_tuning, xgb_workflow)
+
+knitr::kable(
+  tune::show_best(xgb_tuning, metric = TUNING_METRIC, n = 5),
+  digits = 3
+)
+```
+
+The best combination is selected by `r toupper(TUNING_METRIC)` across the validation folds. These settings are then compared with the fold scores from the baselines and tuned random forest.
+
+```{r}
+#| label: xgb-validation-scores
+
+scores <- list(
+  "Previous hour" = naive_fold_scores(folds, "lag_1"),
+  "Same hour yesterday" = naive_fold_scores(folds, "lag_24"),
+  "Baseline LR" = fold_scores(baseline_results),
+  "Tuned random forest + lag 25" =
+    fold_scores(rf_tuning, rf_best$parameters),
+  "Tuned XGBoost + lag 25" =
+    fold_scores(xgb_tuning, xgb_best$parameters)
+)
+
+validation_summary <- compare_models(scores)
+knitr::kable(validation_summary, digits = 1)
+```
+
+The table reports mean MAE and RMSE across the four chronological folds. The standard error describes variation in those fold scores; it is not an interval for the final November test set.
+
+```{r}
+#| label: xgb-fold-comparison
+
+knitr::kable(
+  compare_by_fold(
+    scores,
+    "Tuned random forest + lag 25",
+    "Tuned XGBoost + lag 25"
+  ),
+  digits = 3
+)
+```
+
+A negative `change` means XGBoost had less error than the tuned random forest.
+
+## Final November test
+
+After selecting the model settings using development folds, I fit the models on all development rows and evaluate them once on November.
+
+```{r}
+#| label: xgb-test
+
+set.seed(SEED)
+baseline_fit <- generics::fit(
+  make_formula_workflow(lr_spec(), baseline_formula),
+  data = splits$development
+)
+rf_fit <- generics::fit(rf_best$workflow, data = splits$development)
+xgb_fit <- generics::fit(xgb_best$workflow, data = splits$development)
+
+test_predictions <- list(
+  "Previous hour" = naive_predictions(splits$test, "lag_1"),
+  "Same hour yesterday" = naive_predictions(splits$test, "lag_24"),
+  "Baseline LR" = predict_test(baseline_fit, splits$test),
+  "Tuned random forest + lag 25" = predict_test(rf_fit, splits$test),
+  "Tuned XGBoost + lag 25" = predict_test(xgb_fit, splits$test)
+)
+
+test_summary <- score_test_predictions(test_predictions) |>
+  save_table("gradient_boosting_test_results")
+
+knitr::kable(test_summary, digits = 1)
+```
+
+Tuned XGBoost with lag 25 is the best model according to mae and rmse results. It has an MAE od 55.6 bikes and RMSE of 85.2
+```{r}
+#| label: xgb-test-plot
+
+plot_test_predictions(test_predictions)
+```
+
+The fold-level comparison is the basis for choosing between models. The November scores are a final check on how those choices generalize to a later period.
+
+## Save validation results
+
+```{r}
+#| label: xgb-summary
+
+validation_summary |>
+  save_table("gradient_boosting_experiments") |>
+  knitr::kable(digits = 1)
+```
