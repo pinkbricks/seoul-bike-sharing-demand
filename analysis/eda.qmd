@@ -12,10 +12,10 @@ execute:
 #| label: setup
 #| include: false
 
-source("R/config.R")
-source("R/data_cleaning.R")
-source("R/features.R")
-source("R/plots.R")
+source("../R/config.r")
+source("../R/data_cleaning.r")
+source("../R/features.r")
+source("../R/plots.r")
 
 library(dplyr)
 library(ggplot2)
