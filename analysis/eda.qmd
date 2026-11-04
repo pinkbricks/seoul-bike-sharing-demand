@@ -1,0 +1,251 @@
+---
+title: "Exploring Seoul bike rentals"
+format:
+  html:
+    embed-resources: true
+execute:
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+#| include: false
+
+source("R/config.R")
+source("R/data_cleaning.R")
+source("R/features.R")
+source("R/plots.R")
+
+library(dplyr)
+library(ggplot2)
+
+bikes <- load_bike_data()
+features <- make_features(bikes)
+
+# only the early months, so the feature ideas don't come from later data
+eda_data <- features |>
+  filter(datetime < EDA_END)
+```
+
+
+## Overall demand
+
+```{r}
+#| label: daily-totals
+
+daily_totals <- eda_data |>
+  group_by(date) |>
+  summarise(total_rentals = sum(rented_bike_count), .groups = "drop")
+
+(ggplot(daily_totals, aes(x = date, y = total_rentals)) +
+  geom_line(color = BIKE_PINK) +
+  labs(x = "Date", y = "Bikes rented per day", title = "Daily bike rentals in Seoul") +
+  theme_bike() )|>
+  save_plot("daily_rentals")
+```
+
+The hourly series is too dense to read, so this shows daily totals. Demand climbs from winter into summer.
+
+## Hour of the day
+
+```{r}
+#| label: hourly-profile
+
+hourly_avg <- eda_data |>
+  group_by(hour) |>
+  summarise(mean_rentals = mean(rented_bike_count), .groups = "drop")
+
+(ggplot(hourly_avg, aes(x = hour, y = mean_rentals)) +
+  geom_line(color = BIKE_PINK) +
+  geom_point(color = BIKE_PINK) +
+  scale_x_continuous(breaks = 0:23) +
+  labs(x = "Hour of day", y = "Average bikes rented", title = "Average hourly bike rentals") +
+  theme_bike()) |>
+  save_plot("hourly_profile")
+```
+
+Rentals have a strong daily cycle, so hour of day is a core predictor and the recent rental lags matter.
+
+## Temperature
+
+```{r}
+#| label: temperature
+
+plot_rentals_vs(
+  eda_data, "temperature_c", "Temperature (°C)",
+  "Bike rentals vs temperature", alpha = 0.5
+) |>
+  save_plot("rentals_vs_temperature")
+```
+
+There is a clear relationship between temperature and rentals. I won't have the weather forecast for the hour I'm predicting, so the model uses the previous hour's temperature (`temperature_lag_1`).
+
+## Holidays and seasons
+
+```{r}
+#| label: holiday
+
+knitr::kable(summarize_rentals_by(eda_data, "holiday"), digits = 1)
+
+plot_rentals_by(
+  eda_data, "holiday", "Holiday status", "Bike rentals by holiday status"
+) |>
+  save_plot("rentals_by_holiday")
+```
+
+Rentals are lower on holidays, so `holiday` goes into the models.
+
+```{r}
+#| label: seasons
+
+knitr::kable(summarize_rentals_by(eda_data, "seasons"), digits = 1)
+
+plot_rentals_by(
+  eda_data, "seasons", "Season", "Bike rentals by season"
+) |>
+  save_plot("rentals_by_season")
+```
+
+Rentals are lowest in winter and highest in summer. I can't use `seasons` as a feature, though. The data used here has no autumn rows at all, and in the validation folds autumn only appears in the last window, so the model could never learn it from training data.
+
+## Weekdays and weekends
+
+```{r}
+#| label: weekend
+
+knitr::kable(summarize_rentals_by(eda_data, "weekend"), digits = 1)
+```
+
+Rentals are higher on weekdays (`weekend = 0`), but an overall average could be hiding hourly patterns, so here is each hour split by day type.
+
+```{r}
+#| label: hourly-by-day-type
+
+hourly_by_day_type <- eda_data |>
+  mutate(day_type = factor(weekend, levels = c(0, 1), labels = c("Weekday", "Weekend"))) |>
+  group_by(hour, day_type) |>
+  summarise(mean_rentals = mean(rented_bike_count), .groups = "drop")
+
+(ggplot(hourly_by_day_type, aes(x = hour, y = mean_rentals, color = day_type)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2) +
+  scale_x_continuous(breaks = 0:23) +
+  scale_color_manual(values = c("Weekday" = "#7B2CBF", "Weekend" = "#E75480")) +
+  labs(
+    x = "Hour of day", y = "Average bikes rented",
+    title = "Hourly bike rentals: weekdays and weekends", color = "Day type"
+  ) +
+  theme_bike()) |>
+  save_plot("hourly_weekday_vs_weekend", width = 8)
+```
+
+Weekdays have two peaks, one in the morning around 8 a.m. and one in the evening around 6 p.m. Weekends don't have a single peak. The shape of the day is different, so the linear regression gets an `hour * weekend` interaction term. (The tree models can find this on their own.)
+
+## Rain and snow
+
+```{r}
+#| label: snow-rain
+
+plot_rentals_vs(
+  eda_data, "snowfall_cm", "Snowfall (cm)",
+  "Bike rentals vs snowfall", smooth = FALSE, alpha = 0.5
+) |>
+  save_plot("rentals_vs_snowfall")
+
+```
+
+```{r}
+plot_rentals_vs(
+  eda_data, "rainfall_mm", "Rainfall (mm)",
+  "Bike rentals vs rainfall", smooth = FALSE, alpha = 0.5
+) |>
+  save_plot("rentals_vs_rainfall")
+
+```
+Rentals are much lower when it is snowing, and the same is true for rain. The exact amount matters less than whether it is happening at all, so I use yes/no flags for the previous hour (`snow_lag_1` and `rain_lag_1`).
+
+## Humidity
+
+```{r}
+#| label: humidity
+
+(plot_rentals_vs(
+  eda_data, "humidity", "Humidity (%)", "Bike rentals vs humidity"
+) +
+  geom_vline(xintercept = 60, linetype = "dashed")) |>
+  save_plot("rentals_vs_humidity")
+
+cor_temp_humidity <- cor(eda_data$temperature_c, eda_data$humidity)
+cor_temp_humidity # 0.20
+```
+
+Rentals rise slightly up to about 60% humidity and then fall more noticeably. Temperature and humidity have a correlation of `r round(cor_temp_humidity, 2)`, a weak positive relationship, so they aren't redundant. One idea to test is previous hour humidity, plus a feature for humidity above 60%.
+
+## Visibility and wind
+
+```{r}
+#| label: visibility
+
+(plot_rentals_vs(
+  eda_data, "visibility_10m", "Visibility (10 m)", "Bike rentals vs visibility"
+) +
+  geom_vline(xintercept = VISIBILITY_CAP, linetype = "dashed")) |>
+  save_plot("rentals_vs_visibility")
+```
+
+Rentals rise as visibility improves and then level off. The dashed line is the cap of `r VISIBILITY_CAP` used in the features, so the model only has to learn the rising part. The experiments compare the capped feature against the baseline.
+
+```{r}
+#| label: wind
+
+plot_rentals_vs(
+  eda_data, "wind_speed_m_s", "Wind speed (m/s)",
+  "Bike rentals vs wind speed", alpha = 0.5
+) |>
+  save_plot("rentals_vs_wind")
+```
+
+Wind speed has a weaker pattern, so the previous hour's wind speed is the starting point if I use it.
+
+## Dew point and solar radiation
+
+```{r}
+#| label: dew-point
+
+plot_rentals_vs(
+  eda_data, "dew_point_temperature_c", "Dew point temperature (°C)",
+  "Bike rentals vs dew point temperature", alpha = 0.5
+) |>
+  save_plot("rentals_vs_dew_point")
+
+dew_cor <- cor(eda_data[, c("dew_point_temperature_c", "temperature_c", "humidity")])
+knitr::kable(round(dew_cor, 2))
+```
+
+The relationship isn't linear. Rentals rise with dew point up to around 14°C and then fall off. Dew point is also highly correlated with temperature, so I leave it out of the models.
+
+```{r}
+#| label: solar
+
+plot_rentals_vs(
+  eda_data, "solar_radiation_mj_m2", "Solar radiation (MJ/m²)",
+  "Bike rentals vs solar radiation", alpha = 0.5
+) |>
+  save_plot("rentals_vs_solar_radiation")
+
+solar_cor <- cor(eda_data[, c("solar_radiation_mj_m2", "temperature_c", "humidity")])
+knitr::kable(round(solar_cor, 2))
+```
+
+## What this meant for the models
+
+| What I saw | What I did |
+|---|---|
+| Two commute peaks on weekdays only | `hour * weekend` interaction in the linear regression |
+| Fewer rentals on holidays | `holiday` in every model |
+| Strong temperature relationship | previous hour temperature, since I won't have the forecast |
+| Much lower rentals in snow | previous hour snow flag, tested against the baseline |
+| Visibility levels off | previous hour visibility capped at `r VISIBILITY_CAP`, tested against the baseline |
+| Dew point tracks temperature | left out |
+| No autumn in the early data | I left out `seasons` |

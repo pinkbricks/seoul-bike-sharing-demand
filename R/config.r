@@ -67,3 +67,6 @@ XGB_GRID <- expand.grid(
 
 # the metric I use to pick the best tuning settings
 TUNING_METRIC <- "mae"
+
+# for plots shouldn't see test data
+EDA_END <- as.POSIXct("2018-09-01", tz = TZ)
