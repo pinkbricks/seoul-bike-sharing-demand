@@ -1191,3 +1191,62 @@ test_predictions |>
     color = "Series"
   ) +
   ggplot2::theme_classic()
+
+# Fit linear regression using development data through October - for comparison 
+final_lr_fit <- generics::fit(
+  baseline_workflow,
+  data = final_development_data
+)
+
+# Predict November rentals
+lr_test_predictions <- final_test_data |>
+  dplyr::select(datetime, rented_bike_count, lag_1) |>
+  dplyr::bind_cols(
+    predict(final_lr_fit, new_data = final_test_data)
+  )
+
+# Calculate November linear regression metrics
+lr_test_results <- tibble::tibble(
+  model = "Linear regression",
+  mae = yardstick::mae_vec(
+    truth = lr_test_predictions$rented_bike_count,
+    estimate = lr_test_predictions$.pred
+  ),
+  rmse = yardstick::rmse_vec(
+    truth = lr_test_predictions$rented_bike_count,
+    estimate = lr_test_predictions$.pred
+  ),
+  observations = nrow(lr_test_predictions)
+)
+
+lr_test_results
+
+# Calculate previous-hour baseline scores for each validation fold
+baseline_validation_by_fold <- purrr::map2_dfr(
+  lag25_folds$splits,
+  lag25_folds$id,
+  function(split, fold_id) {
+    validation <- rsample::assessment(split)
+    errors <- validation$rented_bike_count - validation$lag_1
+
+    tibble::tibble(
+      fold = fold_id,
+      mae = mean(abs(errors)),
+      rmse = sqrt(mean(errors^2)),
+      observations = nrow(validation)
+    )
+  }
+)
+
+baseline_validation_by_fold
+
+# Average the fold scores, giving each fold equal weight
+baseline_validation_results <- baseline_validation_by_fold |>
+  dplyr::summarise(
+    model = "Previous-hour baseline",
+    mae = mean(mae),
+    rmse = mean(rmse),
+    observations = sum(observations)
+  )
+
+baseline_validation_results
