@@ -1,0 +1,102 @@
+---
+title: "Feature experiments with linear regression"
+format:
+  html:
+    embed-resources: true
+execute:
+  message: false
+---
+
+```{r}
+#| label: setup
+#| include: false
+
+source("R/config.r")
+source("R/data_cleaning.r")
+source("R/features.r")
+source("R/validation.r")
+source("R/models.r")
+source("R/plots.r")
+source("R/evaluation.r")
+
+library(dplyr)
+
+bikes <- load_bike_data()
+features <- make_features(bikes)
+```
+
+The EDA gave me a few feature ideas like previous hour snow, capped visibility, and previous hour rain. I tested each one
+
+## Shared rows and folds
+
+Features that look back in time leave the first rows of the data empty, because the first hour has nothing before it. I've drop those rows to keep the comparison fair.
+```{r}
+#| label: linear-data
+
+predictors <- predictors_for(
+  baseline_formula, snow_formula, visibility_formula, rain_formula
+)
+
+model_data <- prepare_model_data(features, predictors)
+splits <- split_development_test(model_data)
+folds <- make_time_folds(splits$development)
+
+knitr::kable(summarize_folds(folds))
+```
+
+The last fold covers two months while the others cover one, so its scores reflect a bigger and more varied stretch of data.
+
+## Baselines and the starting model
+
+I have two naive forecasts. One repeats the previous hour and the other repeats the same hour yesterday. The baseline linear regression is the starting point evey other model will have to beat
+
+```{r}
+#| label: fit-linear
+
+# predictions are saved so the errors can be split up later
+baseline_results <- score_on_folds(
+  make_formula_workflow(lr_spec(), baseline_formula), folds, save_pred = TRUE
+)
+snow_results <- score_on_folds(
+  make_formula_workflow(lr_spec(), snow_formula), folds, save_pred = TRUE
+)
+
+knitr::kable(compare_by_fold(scores, "Baseline LR", "LR + snow"), digits = 3)
+
+```
+
+```{r}
+
+visibility_results <- score_on_folds(
+  make_formula_workflow(lr_spec(), visibility_formula), folds, save_pred = TRUE
+)
+
+knitr::kable(
+  compare_by_fold(scores, "Baseline LR", "LR + capped visibility"),
+  digits = 3
+)
+
+```
+```{r}
+rain_results <- score_on_folds(
+  make_formula_workflow(lr_spec(), rain_formula), folds, save_pred = TRUE
+)
+knitr::kable(compare_by_fold(scores, "Baseline LR", "LR + rain"), digits = 3)
+
+```
+```{r}
+scores <- list(
+  "Previous hour" = naive_fold_scores(folds, "lag_1"),
+  "Same hour yesterday" = naive_fold_scores(folds, "lag_24"),
+  "Baseline LR" = fold_scores(baseline_results),
+  "LR + snow" = fold_scores(snow_results),
+  "LR + capped visibility" = fold_scores(visibility_results),
+  "LR + rain" = fold_scores(rain_results)
+)
+
+
+knitr::kable(compare_models(scores), digits = 1)
+```
+
+## So far
+None of the three features beats the baseline. The baseline linear regression keeps the lowest MAE and RMSE, and the fold by fold changes stay close to zero. I think the recent rental lags already carry most of the weather signal, because rentals drop as soon as rain starts and `lag_1` to `lag_3` show that drop. The validation windows also contain zero snowy hours, so these folds can't judge snow well. I keep the baseline and drop all three features.
