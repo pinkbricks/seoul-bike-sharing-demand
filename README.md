@@ -1,5 +1,4 @@
-# Seoul bike sharing demand: forecasting as regression
-
+# Seoul bike sharing demand
 The Seoul Bike Sharing Demand dataset contains hourly counts of public bicycle rentals, weather measurements, holiday information, and service-operation status. I used its 8,760 observations from 1 December 2017 to 30 November 2018 to forecast rental demand for short-term capacity planning.
 
 Dataset citation: *Seoul Bike Sharing Demand* [Dataset]. (2020). UCI Machine Learning Repository. [https://doi.org/10.24432/C5F62R](https://doi.org/10.24432/C5F62R).
